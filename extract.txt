@@ -1,0 +1,22 @@
+Steps
+1. Open the chart page and save its HTML source as page.html.
+2. Run the Python script below in the same folder. It writes report.json.
+3. Check: hover each bar; the tooltip shows the same code and value.
+
+The page stores the values as a Base64-encoded JSON array in the constant
+"packed". The date code is "D" plus the 1-based position, padded to two digits.
+
+Script
+------
+import base64, json, re
+
+html = open("page.html", encoding="utf-8").read()
+assignment = re.search(r"<h1>Assignment ([^<]+)</h1>", html).group(1).strip()
+packed = re.search(r'const packed = "([^"]+)"', html).group(1)
+data = json.loads(base64.b64decode(packed))
+values = {f"D{i:02d}": v for i, v in enumerate(data, 1)}
+
+with open("report.json", "w", encoding="utf-8") as f:
+    json.dump({"assignment": assignment, "values": values}, f, separators=(",", ":"))
+
+print(len(values), "values written")
