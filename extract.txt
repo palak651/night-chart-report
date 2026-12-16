@@ -1,75 +1,99 @@
-"""Extract exact daily revenue from a saved copy of the chart page.
+"""Decode the revenue figures from a saved copy of the chart page.
 
 Steps:
-  1. Open the chart page and save its HTML as page.html.
-  2. Run:  python -I extract.txt page.html
+1. Open the chart page in a browser and save the HTML source as page.html.
+2. Run this file with Python 3 (standard library only):
+       python -I extract.txt page.html
 
-The page embeds one small PNG per date that shows the value in digits (the same
-image the tooltip displays). The script decodes each PNG and matches every
-5x7 digit against the templates below. An unknown glyph stops the script.
+Each point in the page's script data carries a small PNG that shows its exact
+value in a fixed 5x7 bitmap font. The script decodes each PNG, samples the
+centre of every font cell and matches the pattern against the ten digits.
+The "bucket" field only sets the plotted height (steps of 5,000), so it is
+used as a sanity check and never as the value.
 """
-import base64, json, re, struct, sys, zlib
+import base64
+import json
+import re
+import struct
+import sys
+import zlib
 
-GLYPHS = {  # seven rows of five pixels, one number per row
-    "0": (14, 17, 19, 21, 25, 17, 14),
-    "1": (4, 12, 4, 4, 4, 4, 14),
-    "2": (14, 17, 1, 2, 4, 8, 31),
-    "3": (30, 1, 1, 14, 1, 1, 30),
-    "4": (2, 6, 10, 18, 31, 2, 2),
-    "5": (31, 16, 16, 30, 1, 1, 30),
-    "6": (14, 16, 16, 30, 17, 17, 14),
-    "7": (31, 1, 2, 4, 8, 8, 8),
-    "8": (14, 17, 17, 14, 17, 17, 14),
-    "9": (14, 17, 17, 15, 1, 1, 14),
+# 5x7 digit glyphs, one string of 7 rows per digit (top to bottom)
+GLYPHS = {
+    "0": "01110 10001 10011 10101 11001 10001 01110",
+    "1": "00100 01100 00100 00100 00100 00100 01110",
+    "2": "01110 10001 00001 00010 00100 01000 11111",
+    "3": "11110 00001 00001 01110 00001 00001 11110",
+    "4": "00010 00110 01010 10010 11111 00010 00010",
+    "5": "11111 10000 10000 11110 00001 00001 11110",
+    "6": "01110 10000 10000 11110 10001 10001 01110",
+    "7": "11111 00001 00010 00100 01000 01000 01000",
+    "8": "01110 10001 10001 01110 10001 10001 01110",
+    "9": "01110 10001 10001 01111 00001 00001 01110",
 }
-LOOKUP = {v: k for k, v in GLYPHS.items()}
+LOOKUP = {rows.replace(" ", ""): digit for digit, rows in GLYPHS.items()}
+X0, Y0, CELL, PITCH = 3, 6, 3, 18  # text origin, cell size, digit spacing (px)
 
 
-def pixels(png):
-    """Decode an 8-bit grayscale, non-interlaced PNG into rows of bytes."""
-    pos, data = 8, b""
-    while pos < len(png):
-        size, kind = struct.unpack(">I4s", png[pos:pos + 8])
-        body = png[pos + 8:pos + 8 + size]
+def read_png(data):
+    """Return rows of pixels for an 8-bit greyscale, non-interlaced PNG."""
+    pos, idat = 8, b""
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
         if kind == b"IHDR":
-            width, height, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", body)
-            assert (depth, colour, interlace) == (8, 0, 0), "unexpected PNG format"
+            width, height, depth, colour, _, _, lace = struct.unpack(">IIBBBBB", body)
+            assert (depth, colour, lace) == (8, 0, 0), "unexpected PNG format"
         elif kind == b"IDAT":
-            data += body
-        pos += size + 12
-    raw, rows, prev = zlib.decompress(data), [], bytes(width)
+            idat += body
+        pos += 12 + length
+    raw, rows, prev = zlib.decompress(idat), [], [0] * width
     for y in range(height):
         start = y * (width + 1)
-        mode, row = raw[start], bytearray(raw[start + 1:start + 1 + width])
+        mode, line = raw[start], list(raw[start + 1:start + 1 + width])
         for x in range(width):
-            a = row[x - 1] if x else 0
+            a = line[x - 1] if x else 0
             b = prev[x]
             c = prev[x - 1] if x else 0
             p = a + b - c
             paeth = min((a, b, c), key=lambda v: abs(p - v))
-            row[x] = (row[x] + (0, a, b, (a + b) // 2, paeth)[mode]) & 255
-        rows.append(row)
-        prev = row
+            line[x] = (line[x] + (0, a, b, (a + b) // 2, paeth)[mode]) & 255
+        rows.append(line)
+        prev = line
     return rows
 
 
-def read_number(rows):
-    # Digits are drawn at 3x scale: first at x=3, y=6, then every 18 pixels.
-    digits = ""
-    for left in range(3, len(rows[0]) - 14, 18):
-        glyph = tuple(
-            sum((rows[7 + 3 * r][left + 1 + 3 * c] < 128) << (4 - c) for c in range(5))
-            for r in range(7)
-        )
-        if any(glyph):
-            digits += LOOKUP[glyph]
+def read_number(pixels):
+    width = len(pixels[0])
+    digits, used = "", set()
+    for left in range(X0, width - 5 * CELL + 1, PITCH):
+        bits = ""
+        for row in range(7):
+            for col in range(5):
+                x, y = left + col * CELL, Y0 + row * CELL
+                dark = pixels[y + 1][x + 1] < 128
+                bits += "1" if dark else "0"
+                if dark:
+                    used.update((x + i, y + j) for i in range(CELL) for j in range(CELL))
+        if "1" in bits:
+            digits += LOOKUP[bits]  # KeyError means an unknown glyph
+    dark = {(x, y) for y, r in enumerate(pixels) for x, v in enumerate(r) if v < 128}
+    assert dark == used, "pixels outside the digit grid"
     return int(digits)
 
 
-html = open(sys.argv[1], encoding="utf-8").read()
-data = json.loads(re.search(r"const \{type,points\}=(\{.*?\});\n", html, re.S).group(1))
-assignment = re.search(r"Assignment ID:\s*<code>([0-9a-f]+)</code>", html).group(1)
-values = {p["label"]: read_number(pixels(base64.b64decode(p["image"].split(",", 1)[1])))
-          for p in data["points"]}
-assert len(values) == len(data["points"]), "duplicate date code"
-print(json.dumps({"assignment": assignment, "values": values}, indent=2))
+def main(path):
+    html = open(path, encoding="utf-8").read()
+    assignment = re.search(r"Assignment ID:\s*<code>([^<]+)</code>", html).group(1)
+    data = json.loads(re.search(r"const \{type,points\}=(\{.*?\});\n", html).group(1))
+    values = {}
+    for point in data["points"]:
+        value = read_number(read_png(base64.b64decode(point["image"].split(",", 1)[1])))
+        assert abs(value - point["bucket"] * 5000) <= 2500, "value does not fit plotted height"
+        assert point["label"] not in values, "duplicate date code"
+        values[point["label"]] = value
+    print(json.dumps({"assignment": assignment, "values": values}))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
