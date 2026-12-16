@@ -1,7 +1,5 @@
-# Revenue report (assignment TEST-7Q2)
+# Daily revenue report
 
-`report.json` lists the whole-dollar revenue for each of the 24 date codes, D01 to D24.
+`report.json` holds the assignment ID and the whole-dollar revenue for the 12 date codes D01 to D12.
 
-The values come from the data embedded in the chart page (a Base64-encoded JSON array), not from bar heights. All 24 match the chart's hover tooltips.
-
-`extract.txt` reproduces the values from a saved copy of the page.
+The values come from the digit images embedded in the chart page, not from the point positions, which are only rounded levels. `extract.txt` is a browser console script that reproduces them.

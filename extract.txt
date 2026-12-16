@@ -1,22 +1,53 @@
-Steps
-1. Open the chart page and save its HTML source as page.html.
-2. Run the Python script below in the same folder. It writes report.json.
-3. Check: hover each bar; the tooltip shows the same code and value.
-
-The page stores the values as a Base64-encoded JSON array in the constant
-"packed". The date code is "D" plus the 1-based position, padded to two digits.
-
-Script
-------
-import base64, json, re
-
-html = open("page.html", encoding="utf-8").read()
-assignment = re.search(r"<h1>Assignment ([^<]+)</h1>", html).group(1).strip()
-packed = re.search(r'const packed = "([^"]+)"', html).group(1)
-data = json.loads(base64.b64decode(packed))
-values = {f"D{i:02d}": v for i, v in enumerate(data, 1)}
-
-with open("report.json", "w", encoding="utf-8") as f:
-    json.dump({"assignment": assignment, "values": values}, f, separators=(",", ":"))
-
-print(len(values), "values written")
+// Open the chart page, open the browser developer console, paste this and press Enter.
+// Each value is stored in the page's module script as a small PNG of digits.
+// The script matches every pixel of each image against a 5x7 digit font
+// (3 px per cell, 18 px per digit, first digit at x=3, y=6).
+(async () => {
+  const source = document.querySelector('script[type=module]').textContent;
+  const { points } = JSON.parse(source.match(/const \{type,points\}=(\{.*?\});\n/s)[1]);
+  const id = document.body.innerText.match(/Assignment ID:\s*([0-9a-f]+)/)[1];
+  const font = [
+    '01110100011001110101110011000101110', '00100011000010000100001000010001110',
+    '01110100010000100010001000100011111', '11110000010000101110000010000111110',
+    '00010001100101010010111110001000010', '11111100001000011110000010000111110',
+    '01110100001000011110100011000101110', '11111000010001000100010000100001000',
+    '01110100011000101110100011000101110', '01110100011000101111000010000101110'];
+  const values = {};
+  for (const p of points) {
+    const img = new Image();
+    img.src = p.image;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, c.width, c.height).data;
+    const dark = (x, y) => data[(y * c.width + x) * 4] < 128 ? 1 : 0;
+    let total = 0;
+    for (let y = 0; y < c.height; y++)
+      for (let x = 0; x < c.width; x++) total += dark(x, y);
+    let text = '', matched = 0;
+    for (let x0 = 3; x0 + 15 <= c.width; x0 += 18) {
+      let bits = '';
+      for (let r = 0; r < 7; r++)
+        for (let col = 0; col < 5; col++) {
+          let n = 0;
+          for (let dy = 0; dy < 3; dy++)
+            for (let dx = 0; dx < 3; dx++) n += dark(x0 + col * 3 + dx, 6 + r * 3 + dy);
+          if (n !== 0 && n !== 9) throw new Error('grid mismatch at ' + p.label);
+          bits += n ? '1' : '0';
+          matched += n;
+        }
+      if (!bits.includes('1')) continue;
+      const digit = font.indexOf(bits);
+      if (digit < 0) throw new Error('unknown glyph at ' + p.label);
+      text += digit;
+    }
+    if (matched !== total) throw new Error('unread pixels at ' + p.label);
+    values[p.label] = Number(text);
+  }
+  return JSON.stringify({ assignment: id, values });
+})();
