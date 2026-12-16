@@ -1,53 +1,83 @@
-// Open the chart page, open the browser developer console, paste this and press Enter.
-// Each value is stored in the page's module script as a small PNG of digits.
-// The script matches every pixel of each image against a 5x7 digit font
-// (3 px per cell, 18 px per digit, first digit at x=3, y=6).
-(async () => {
-  const source = document.querySelector('script[type=module]').textContent;
-  const { points } = JSON.parse(source.match(/const \{type,points\}=(\{.*?\});\n/s)[1]);
-  const id = document.body.innerText.match(/Assignment ID:\s*([0-9a-f]+)/)[1];
-  const font = [
-    '01110100011001110101110011000101110', '00100011000010000100001000010001110',
-    '01110100010000100010001000100011111', '11110000010000101110000010000111110',
-    '00010001100101010010111110001000010', '11111100001000011110000010000111110',
-    '01110100001000011110100011000101110', '11111000010001000100010000100001000',
-    '01110100011000101110100011000101110', '01110100011000101111000010000101110'];
-  const values = {};
-  for (const p of points) {
-    const img = new Image();
-    img.src = p.image;
-    await img.decode();
-    const c = document.createElement('canvas');
-    c.width = img.width;
-    c.height = img.height;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.drawImage(img, 0, 0);
-    const data = ctx.getImageData(0, 0, c.width, c.height).data;
-    const dark = (x, y) => data[(y * c.width + x) * 4] < 128 ? 1 : 0;
-    let total = 0;
-    for (let y = 0; y < c.height; y++)
-      for (let x = 0; x < c.width; x++) total += dark(x, y);
-    let text = '', matched = 0;
-    for (let x0 = 3; x0 + 15 <= c.width; x0 += 18) {
-      let bits = '';
-      for (let r = 0; r < 7; r++)
-        for (let col = 0; col < 5; col++) {
-          let n = 0;
-          for (let dy = 0; dy < 3; dy++)
-            for (let dx = 0; dx < 3; dx++) n += dark(x0 + col * 3 + dx, 6 + r * 3 + dy);
-          if (n !== 0 && n !== 9) throw new Error('grid mismatch at ' + p.label);
-          bits += n ? '1' : '0';
-          matched += n;
-        }
-      if (!bits.includes('1')) continue;
-      const digit = font.indexOf(bits);
-      if (digit < 0) throw new Error('unknown glyph at ' + p.label);
-      text += digit;
-    }
-    if (matched !== total) throw new Error('unread pixels at ' + p.label);
-    values[p.label] = Number(text);
-  }
-  return JSON.stringify({ assignment: id, values });
-})();
+#!/usr/bin/env python3
+# Usage: save the chart page's HTML source as a file, then run
+#     python extract.txt page.html
+# Only the Python standard library is needed.
+#
+# The page holds each exact value as a small grayscale PNG of digits (the
+# tooltip image). The "bucket" field only sets the plotted height and is coarse,
+# so it is used as a sanity check, not as the value.
+import base64, json, re, struct, sys, zlib
+
+# 5x7 glyphs, one number per row, bit 4 = leftmost column
+GLYPHS = {
+    (14, 17, 19, 21, 25, 17, 14): "0",
+    (4, 12, 4, 4, 4, 4, 14): "1",
+    (14, 17, 1, 2, 4, 8, 31): "2",
+    (30, 1, 1, 14, 1, 1, 30): "3",
+    (2, 6, 10, 18, 31, 2, 2): "4",
+    (31, 16, 16, 30, 1, 1, 30): "5",
+    (14, 16, 16, 30, 17, 17, 14): "6",
+    (31, 1, 2, 4, 8, 8, 8): "7",
+    (14, 17, 17, 14, 17, 17, 14): "8",
+    (14, 17, 17, 15, 1, 1, 14): "9",
+}
+
+
+def pixels(png):
+    """Decode an 8-bit grayscale, non-interlaced PNG into rows of bytes."""
+    pos, data = 8, b""
+    while pos < len(png):
+        size = struct.unpack(">I", png[pos:pos + 4])[0]
+        kind, body = png[pos + 4:pos + 8], png[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            w, h, depth, color, _, _, lace = struct.unpack(">IIBBBBB", body)
+            assert (depth, color, lace) == (8, 0, 0), "unexpected PNG format"
+        elif kind == b"IDAT":
+            data += body
+        pos += size + 12
+    raw, rows, prev = zlib.decompress(data), [], bytearray(w)
+    for y in range(h):
+        f = raw[y * (w + 1)]
+        row = bytearray(raw[y * (w + 1) + 1:(y + 1) * (w + 1)])
+        for x in range(w):
+            a, b, c = row[x - 1] if x else 0, prev[x], prev[x - 1] if x else 0
+            p = a + b - c
+            paeth = min((a, b, c), key=lambda v: abs(p - v))
+            row[x] = (row[x] + (0, a, b, (a + b) // 2, paeth)[f]) & 255
+        rows.append(row)
+        prev = row
+    return rows
+
+
+def read_number(rows):
+    # digits start at x=3, y=6; each cell is 3x3 px; digit pitch is 18 px
+    out, used = "", set()
+    for left in range(3, len(rows[0]) - 14, 18):
+        glyph = []
+        for r in range(7):
+            bits = 0
+            for c in range(5):
+                x, y = left + 3 * c + 1, 6 + 3 * r + 1
+                on = rows[y][x] < 128
+                bits = bits * 2 + on
+                if on:
+                    used.update((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
+            glyph.append(bits)
+        if any(glyph):
+            out += GLYPHS[tuple(glyph)]
+    dark = {(x, y) for y, row in enumerate(rows) for x, v in enumerate(row) if v < 128}
+    assert dark == used, "image has pixels outside the digit grid"
+    return int(out)
+
+
+html = open(sys.argv[1], encoding="utf-8").read()
+assignment = re.search(r"Assignment ID:\s*<code>([0-9a-f]+)</code>", html).group(1)
+found = re.findall(
+    r'"label":"(D\d+)","bucket":(\d+),"image":"data:image/png;base64,([^"]+)"', html)
+assert len(found) == html.count('"label":'), "a point was not parsed"
+assert [f[0] for f in found] == ["D%02d" % i for i in range(1, len(found) + 1)], "date gap"
+values = {}
+for label, bucket, image in found:
+    values[label] = read_number(pixels(base64.b64decode(image)))
+    assert abs(values[label] / 5000 - int(bucket)) <= 0.5, label + " disagrees with plot height"
+print(json.dumps({"assignment": assignment, "values": values}, indent=2))
