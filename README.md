@@ -1,5 +1,8 @@
-# Daily revenue extraction
+# Daily revenue report
 
-`report.json` holds the assignment ID shown on the chart and the exact whole-dollar revenue (USD) for the 12 date codes D01 to D12.
+Exact daily revenue, in whole US dollars, for the 12 dates (D01 to D12) across both weeks of the chart.
 
-The chart shows each exact value as a small image of digits. The plotted heights are rounded to steps of 5,000, so they were not used as values. `extract.txt` decodes the digit images from a saved copy of the page.
+- `report.json`: the assignment ID and the value for each date code.
+- `extract.txt`: the script and steps that reproduce the values.
+
+The values come from the digit images embedded in the chart page, not from bar heights, and match the chart's tooltips for all 12 dates.
